@@ -52,7 +52,7 @@ async def send_email(
         body_html=request.body_html,
         body_text=request.body_text,
         reply_to=request.reply_to,
-        metadata=request.metadata or {},
+        meta=request.meta or {},
         tags=request.tags or [],
         status="queued",
         created_at=now,
@@ -71,7 +71,26 @@ async def send_email(
     await db.commit()
     await db.refresh(email)
 
-    await publish_email(str(email.id), message_id)
+    try:
+        await publish_email(str(email.id), message_id)
+    except Exception as exc:
+        failed_now = datetime.utcnow()
+        email.status = "failed"
+        email.failed_at = failed_now
+        email.last_error = f"Queue publish failed: {exc}"
+        db.add(
+            EmailEvent(
+                email_id=email.id,
+                event_type="failed",
+                details={"error": email.last_error},
+                created_at=failed_now,
+            )
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=503,
+            detail="Email queue unavailable; message marked as failed",
+        ) from exc
 
     queued_event = EmailEvent(
         email_id=email.id,
@@ -80,7 +99,6 @@ async def send_email(
     )
     db.add(queued_event)
     await db.commit()
-
     return EmailSendResponse(
         message_id=message_id,
         status="queued",
@@ -180,6 +198,8 @@ async def list_emails(
                 created_at=email.created_at,
                 queued_at=email.queued_at,
                 sent_at=email.sent_at,
+                delivered_at=email.delivered_at,
+                failed_at=email.failed_at,
                 last_error=email.last_error,
                 events=events,
             )

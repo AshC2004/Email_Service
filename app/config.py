@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     app_name: str = "Email Delivery Service"
     debug: bool = False
     api_key_salt: str = "change-me-in-production"
+    cors_origins: list[str] = []
 
     # Database
     database_url: str = "postgresql://postgres:postgres@localhost:5432/emailservice"
@@ -31,6 +32,16 @@ class Settings(BaseSettings):
     max_retry_attempts: int = 3
     retry_base_delay: int = 5
 
+
+    @property
+    def async_database_url(self) -> str:
+        if self.database_url.startswith("postgresql+asyncpg://"):
+            return self.database_url
+        if self.database_url.startswith("postgresql://"):
+            return self.database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        if self.database_url.startswith("postgres://"):
+            return self.database_url.replace("postgres://", "postgresql+asyncpg://", 1)
+        return self.database_url
     class Config:
         env_file = ".env"
         case_sensitive = False
