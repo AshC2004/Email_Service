@@ -4,12 +4,13 @@ import logging
 from datetime import datetime
 
 import aio_pika
-from aio_pika import IncomingMessage
+from aio_pika import DeliveryMode, IncomingMessage, Message
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 
 from app.config import get_settings
 from app.models import Email, EmailEvent
+from app.queue.publisher import declare_queue
 from app.worker.smtp_sender import send_email_smtp
 
 logging.basicConfig(
@@ -31,9 +32,7 @@ class EmailWorker:
 
     async def setup(self):
         """Initialize connections to RabbitMQ and database."""
-        database_url = settings.database_url.replace(
-            "postgresql://", "postgresql+asyncpg://"
-        )
+        database_url = settings.async_database_url
         self.engine = create_async_engine(database_url, echo=False)
         self.session_factory = async_sessionmaker(
             self.engine, class_=AsyncSession, expire_on_commit=False
@@ -44,29 +43,51 @@ class EmailWorker:
 
         await self.channel.set_qos(prefetch_count=settings.worker_concurrency)
 
-        self.queue = await self.channel.declare_queue(
-            settings.email_queue_name,
-            durable=True,
-        )
-
+        self.queue = await declare_queue(self.channel)
         logger.info("Worker setup complete")
 
+    async def _republish(self, email_id: str, message_id: str, attempt: int, delay: int):
+        """Republish message to the email queue for bounded retry."""
+        if not self.channel:
+            raise RuntimeError("Worker channel is not initialized")
+
+        body = json.dumps({
+            "email_id": str(email_id),
+            "message_id": message_id,
+            "attempt": attempt,
+        }).encode()
+        retry_msg = Message(
+            body=body,
+            delivery_mode=DeliveryMode.PERSISTENT,
+            content_type="application/json",
+            headers={"x-attempt": attempt, "x-retry-delay": delay},
+        )
+        await self.channel.default_exchange.publish(
+            retry_msg,
+            routing_key=settings.email_queue_name,
+        )
+
     async def process_message(self, message: IncomingMessage):
-        async with message.process():
-            try:
-                data = json.loads(message.body.decode())
-                email_id = data["email_id"]
-                message_id = data["message_id"]
+        try:
+            data = json.loads(message.body.decode())
+            email_id = data["email_id"]
+            message_id = data["message_id"]
 
-                logger.info(f"Processing email {message_id}")
+            logger.info(f"Processing email {message_id}")
 
-                async with self.session_factory() as session:
-                    await self._send_email(session, email_id, message_id)
+            async with self.session_factory() as session:
+                outcome = await self._send_email(session, email_id, message_id)
 
-            except Exception as e:
-                logger.error(f"Error processing message: {e}")
+            if outcome in ("sent", "retry"):
+                await message.ack()
+            else:
+                await message.nack(requeue=False)
 
-    async def _send_email(self, session: AsyncSession, email_id: str, message_id: str):
+        except Exception as e:
+            logger.error(f"Error processing message: {e}")
+            await message.nack(requeue=False)
+
+    async def _send_email(self, session: AsyncSession, email_id: str, message_id: str) -> str:
         result = await session.execute(
             select(Email).where(Email.id == email_id)
         )
@@ -74,16 +95,15 @@ class EmailWorker:
 
         if not email:
             logger.error(f"Email {email_id} not found")
-            return
+            return "failed"
 
         if email.status in ("sent", "delivered"):
             logger.info(f"Email {message_id} already sent, skipping")
-            return
+            return "sent"
 
         if email.attempts >= email.max_attempts:
             await self._mark_failed(session, email, "Max retry attempts exceeded")
-            return
-
+            return "failed"
         email.status = "sending"
         email.attempts += 1
 
@@ -121,6 +141,7 @@ class EmailWorker:
             await session.commit()
 
             logger.info(f"Email {message_id} sent successfully")
+            return "sent"
 
         except Exception as e:
             error_msg = str(e)
@@ -139,13 +160,13 @@ class EmailWorker:
                 email.status = "queued"
                 await session.commit()
 
-                # TODO: use proper delayed message queue instead of sleep
-                delay = settings.retry_base_delay * (2 ** (email.attempts - 1))
-                logger.info(f"Scheduling retry for {message_id} in {delay}s")
-                await asyncio.sleep(delay)
+                delay = min(settings.retry_base_delay * (2 ** (email.attempts - 1)), 60)
+                logger.info(f"Republishing {message_id} for retry attempt {email.attempts + 1} (backoff={delay}s)")
+                await self._republish(str(email.id), message_id, email.attempts, delay)
+                return "retry"
             else:
                 await self._mark_failed(session, email, error_msg)
-
+                return "failed"
     async def _mark_failed(self, session: AsyncSession, email: Email, error: str):
         email.status = "failed"
         email.failed_at = datetime.utcnow()

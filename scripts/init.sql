@@ -67,12 +67,6 @@ CREATE INDEX IF NOT EXISTS idx_emails_message_id ON emails(message_id);
 CREATE INDEX IF NOT EXISTS idx_events_email_id ON email_events(email_id);
 CREATE INDEX IF NOT EXISTS idx_events_created ON email_events(created_at DESC);
 
--- Insert a test API key (key: sk_test_demo123456789)
--- Hash is SHA256 of the full key with salt
-INSERT INTO api_keys (key_prefix, key_hash, name, rate_limit_per_minute)
-VALUES (
-    'sk_test_demo',
-    'a]demo_hash_replace_with_real_hash',
-    'Test API Key',
-    100
-) ON CONFLICT DO NOTHING;
+-- No API keys are seeded. Generate one after startup:
+--   python3 -c "from app.middleware.auth import create_api_key; print(create_api_key('local-dev'))"
+-- create_api_key inserts the salted SHA-256 hash; the plaintext is shown once.

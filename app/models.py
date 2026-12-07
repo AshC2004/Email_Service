@@ -44,7 +44,7 @@ class Email(Base):
     max_attempts = Column(Integer, default=3)
     last_error = Column(Text, nullable=True)
 
-    metadata = Column(JSON, default=dict)
+    meta = Column(JSON, name="metadata", default=dict)
     tags = Column(ARRAY(String), default=list)
 
     created_at = Column(DateTime, default=datetime.utcnow, index=True)

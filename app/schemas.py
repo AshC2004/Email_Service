@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, EmailStr, Field
 
 
 class EmailSendRequest(BaseModel):
@@ -11,11 +11,21 @@ class EmailSendRequest(BaseModel):
     body_html: Optional[str] = Field(None, description="HTML body content")
     body_text: Optional[str] = Field(None, description="Plain text body content")
     reply_to: Optional[EmailStr] = Field(None, description="Reply-to address")
-    metadata: Optional[dict] = Field(default_factory=dict, description="Custom metadata")
+    meta: Optional[dict] = Field(
+        default_factory=dict,
+        alias="metadata",
+        validation_alias=AliasChoices("meta", "metadata"),
+        description="Custom metadata",
+    )
     tags: Optional[list[str]] = Field(default_factory=list, description="Tags for categorization")
 
-    class Config:
-        json_schema_extra = {
+    @property
+    def metadata(self) -> Optional[dict]:
+        return self.meta
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        json_schema_extra={
             "example": {
                 "to": "user@example.com",
                 "from_email": "hello@myapp.com",
@@ -24,10 +34,10 @@ class EmailSendRequest(BaseModel):
                 "body_html": "<h1>Welcome!</h1><p>Thanks for signing up.</p>",
                 "body_text": "Welcome! Thanks for signing up.",
                 "metadata": {"user_id": "123", "campaign": "onboarding"},
-                "tags": ["welcome", "transactional"]
+                "tags": ["welcome", "transactional"],
             }
-        }
-
+        },
+    )
 
 class EmailListParams(BaseModel):
     status: Optional[str] = Field(None, description="Filter by status")

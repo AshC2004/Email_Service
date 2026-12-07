@@ -9,9 +9,9 @@ This project demonstrates async message processing, reliable delivery, rate limi
 - REST API for sending transactional emails
 - Async processing via RabbitMQ
 - PostgreSQL for storage and event tracking
-- Rate limiting per API key (Redis)
-- Retry logic with exponential backoff
-- Dead letter queue for failed messages
+- Rate limiting per API key (`rate_limit_per_minute`, Redis-backed with atomic TTL; fail-open on Redis outage)
+- Bounded retry via RabbitMQ republish with exponential backoff metadata
+- Dead letter queue (`email_dlq`) receiving permanently failed messages via `nack(requeue=False)`
 
 ## Quick Start
 
@@ -49,12 +49,15 @@ This starts:
 ### 3. Test the API
 
 ```bash
+# Generate an API key (uses sk_live_ prefix and configured API_KEY_SALT)
+python3 -c "from app.middleware.auth import create_api_key; print(create_api_key('local-dev'))"
+
 # Health check
 curl http://localhost:8000/health
 
-# Send an email
+# Send an email (use the key printed by create_api_key above)
 curl -X POST http://localhost:8000/v1/emails \
-  -H "X-API-Key: sk_test_demo123456789" \
+  -H "X-API-Key: <your-generated-key>" \
   -H "Content-Type: application/json" \
   -d '{
     "to": "test@example.com",
@@ -65,7 +68,7 @@ curl -X POST http://localhost:8000/v1/emails \
 
 # Check status
 curl http://localhost:8000/v1/emails/msg_XXXXX \
-  -H "X-API-Key: sk_test_demo123456789"
+  -H "X-API-Key: <your-generated-key>"
 ```
 
 ### 4. View docs
@@ -145,6 +148,8 @@ python -m app.worker.consumer
 ```
 
 ### Run tests
+
+Offline unit tests cover schema validation, API key hashing/prefix generation, ownership scoping, publish-failure compensation, rate-limit TTL/per-key limits, shared queue declarations, and worker retry/DLQ state transitions without requiring live Postgres, RabbitMQ, or Redis:
 
 ```bash
 pytest tests/ -v

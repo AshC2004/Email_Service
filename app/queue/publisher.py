@@ -10,26 +10,32 @@ _connection = None
 _channel = None
 
 
+def get_queue_arguments() -> dict:
+    return {
+        "x-dead-letter-exchange": "",
+        "x-dead-letter-routing-key": settings.dead_letter_queue,
+    }
+
+
+async def declare_queue(channel):
+    """Declare the dead-letter queue and main email queue with identical DLX arguments."""
+    await channel.declare_queue(
+        settings.dead_letter_queue,
+        durable=True,
+    )
+    return await channel.declare_queue(
+        settings.email_queue_name,
+        durable=True,
+        arguments=get_queue_arguments(),
+    )
+
+
 async def init_rabbitmq():
     global _connection, _channel
 
     _connection = await aio_pika.connect_robust(settings.rabbitmq_url)
     _channel = await _connection.channel()
-
-    await _channel.declare_queue(
-        settings.email_queue_name,
-        durable=True,
-        arguments={
-            "x-dead-letter-exchange": "",
-            "x-dead-letter-routing-key": settings.dead_letter_queue,
-        }
-    )
-
-    await _channel.declare_queue(
-        settings.dead_letter_queue,
-        durable=True,
-    )
-
+    await declare_queue(_channel)
 
 async def close_rabbitmq():
     global _connection, _channel

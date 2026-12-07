@@ -32,13 +32,12 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
-# CORS - TODO: restrict origins in production
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=settings.cors_origins,
+    allow_credentials=bool(settings.cors_origins and "*" not in settings.cors_origins),
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key", "Authorization"],
 )
 
 app.add_middleware(RateLimitMiddleware)
